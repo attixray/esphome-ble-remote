@@ -1,3 +1,4 @@
+#include <cinttypes>
 #include <stack>
 #include <map>
 #include "esphome/core/helpers.h"
@@ -135,7 +136,7 @@ namespace esphome
 
     const HIDUsage HIDUsageList::get_usage(uint16_t index) const
     {
-      ESP_LOGD(TAG, "get usage for index %d with list size %d", index, this->usages.size());
+      ESP_LOGD(TAG, "get usage for index %d with list size %u", index, (unsigned) this->usages.size());
       if (index > this->usages.size())
       {
         ESP_LOGW(TAG, "Usage index out of range");
@@ -205,7 +206,7 @@ namespace esphome
 
         case HID_ITEM_TYPE_TAG_USAGE_PAGE:
         {
-          ESP_LOGD(TAG, "Usage page: %X", report_item_data);
+          ESP_LOGD(TAG, "Usage page: %" PRIX32, report_item_data);
           state_table.usage_page = report_item_data;
           break;
         }
@@ -360,7 +361,7 @@ namespace esphome
         }
       }
       HIDReportMap *report_map = new HIDReportMap(input_reports);
-      ESP_LOGD(TAG, "Parsed report map with %d input reports", input_reports.size());
+      ESP_LOGD(TAG, "Parsed report map with %u input reports", (unsigned) input_reports.size());
       return report_map;
     }
 
@@ -452,7 +453,8 @@ namespace esphome
 
     std::string HIDReportItemValue::to_string() const
     {
-      return vformat("HIDReportItemValue(usage_page: %d, usage: %d, value: %d)",this->usage.page, this->usage.usage, this->value);
+      return vformat("HIDReportItemValue(usage_page: %d, usage: %d, value: %" PRId32 ")",
+                     this->usage.page, this->usage.usage, this->value);
     }
 
     std::vector<HIDReportItemValue> HIDInputReportVariable::parse(uint8_t *report_data)
