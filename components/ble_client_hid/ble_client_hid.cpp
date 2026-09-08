@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <cstring>
 
 #include "usages.h"
 
@@ -97,12 +98,11 @@ void BLEClientHID::gap_event_handler(esp_gap_ble_cb_event_t event,
     case ESP_GAP_BLE_UPDATE_CONN_PARAMS_EVT:
       if (memcmp(param->update_conn_params.bda, this->parent()->get_remote_bda(), 6) != 0)
         break;
+      // Informational only. esp32_ble currently consumes this event and does
+      // not forward it here, so nothing may depend on it arriving.
       ESP_LOGI(TAG, "Updated conn params to interval=%.2f ms, latency=%u, timeout=%.1f ms",
                param->update_conn_params.conn_int * 1.25f, param->update_conn_params.latency,
                param->update_conn_params.timeout * 10.f);
-      if (this->hid_state == HIDState::CONN_PARAMS_UPDATING) {
-        this->finish_configuration_();
-      }
       break;
     default:
       break;
@@ -198,30 +198,75 @@ void BLEClientHID::on_notifications_ready_() {
   this->maybe_update_conn_params_();
 }
 
+bool BLEClientHID::build_desired_conn_params_(esp_ble_conn_update_params_t &out) {
+  memset(&out, 0, sizeof(out));
+  if (this->has_preferred_conn_params_) {
+    out = this->preferred_conn_params;
+  } else {
+    esp_gap_conn_params_t current;
+    if (esp_ble_get_current_conn_params(this->parent()->get_remote_bda(), &current) != ESP_OK) {
+      return false;
+    }
+    out.min_int = current.interval;
+    out.max_int = current.interval;
+    out.latency = current.latency;
+    out.timeout = current.timeout;
+  }
+  if (out.max_int == 0) {
+    return false;
+  }
+  if (this->has_conn_latency_override_) {
+    out.latency = this->conn_latency_;
+    // The link must survive a full latency window: the spec requires
+    // timeout > (1 + latency) * max_interval * 2. Units: interval is 1.25 ms,
+    // timeout is 10 ms, so the bound in timeout units is
+    // (1 + latency) * max_int / 4. Keep 50% headroom on top of that.
+    uint32_t required = ((1u + out.latency) * out.max_int * 3u + 7u) / 8u;
+    if (required < 10u) {
+      required = 10u;  // controller minimum (100 ms)
+    }
+    if (required > 3200u) {
+      ESP_LOGW(TAG, "conn_latency %u is too large for a %.2f ms interval, ignoring",
+               out.latency, out.max_int * 1.25f);
+      out.latency = 0;
+    } else if (out.timeout < required) {
+      ESP_LOGD(TAG, "Raising supervision timeout to %.1f ms to allow latency %u",
+               required * 10.f, out.latency);
+      out.timeout = required;
+    }
+  }
+  memcpy(out.bda, this->parent()->get_remote_bda(), 6);
+  return true;
+}
+
 void BLEClientHID::maybe_update_conn_params_() {
-  if (!this->has_preferred_conn_params_) {
+  esp_ble_conn_update_params_t desired;
+  if (!this->build_desired_conn_params_(desired)) {
     this->finish_configuration_();
     return;
   }
   esp_gap_conn_params_t current;
   if (esp_ble_get_current_conn_params(this->parent()->get_remote_bda(), &current) == ESP_OK) {
-    bool interval_ok = current.interval >= this->preferred_conn_params.min_int &&
-                       current.interval <= this->preferred_conn_params.max_int;
-    if (interval_ok && current.latency == this->preferred_conn_params.latency &&
-        current.timeout == this->preferred_conn_params.timeout) {
-      ESP_LOGD(TAG, "Conn params already match the peripheral preference, no update");
+    bool interval_ok = current.interval >= desired.min_int && current.interval <= desired.max_int;
+    if (interval_ok && current.latency == desired.latency && current.timeout == desired.timeout) {
+      ESP_LOGD(TAG, "Conn params already as desired, no update");
       this->finish_configuration_();
       return;
     }
   }
-  memcpy(this->preferred_conn_params.bda, this->parent()->get_remote_bda(), 6);
+  ESP_LOGI(TAG, "Requesting conn params: interval %.2f - %.2f ms, latency %u, timeout %.1f ms",
+           desired.min_int * 1.25f, desired.max_int * 1.25f, desired.latency,
+           desired.timeout * 10.f);
+  this->preferred_conn_params = desired;
   auto status = esp_ble_gap_update_conn_params(&this->preferred_conn_params);
   if (status != ESP_OK) {
     ESP_LOGW(TAG, "Conn param update request failed with status=%d", status);
-    this->finish_configuration_();
-    return;
   }
-  this->hid_state = HIDState::CONN_PARAMS_UPDATING;
+  // Deliberately not waiting for ESP_GAP_BLE_UPDATE_CONN_PARAMS_EVT: esp32_ble
+  // consumes that event and never forwards it to BLE client nodes, so waiting
+  // would stall here forever. The link is fully usable on the old parameters
+  // either way, and esp32_ble logs a warning if the peer rejects the update.
+  this->finish_configuration_();
 }
 
 void BLEClientHID::finish_configuration_() {

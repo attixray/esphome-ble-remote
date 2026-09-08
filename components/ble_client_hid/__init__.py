@@ -21,6 +21,7 @@ BLEClientHID = ble_client_hid_ns.class_(
 )
 
 CONF_KEEPALIVE_INTERVAL = "keepalive_interval"
+CONF_CONN_LATENCY = "conn_latency"
 
 CONFIG_SCHEMA = (
     cv.Schema(
@@ -29,6 +30,10 @@ CONFIG_SCHEMA = (
             # Periodic GATT read on the idle link to keep the peripheral from
             # sleeping. 0 disables it.
             cv.Optional(CONF_KEEPALIVE_INTERVAL, default="0s"): cv.positive_time_period_milliseconds,
+            # Connection events the peripheral may skip while idle. Saves its
+            # battery without delaying key presses. Unset = follow the
+            # peripheral's own preference.
+            cv.Optional(CONF_CONN_LATENCY): cv.int_range(min=0, max=499),
         }
     )
     .extend(cv.COMPONENT_SCHEMA)
@@ -64,3 +69,5 @@ async def to_code(config):
     await cg.register_component(var, config)
     await ble_client.register_ble_node(var, config)
     cg.add(var.set_keepalive_interval(config[CONF_KEEPALIVE_INTERVAL].total_milliseconds))
+    if CONF_CONN_LATENCY in config:
+        cg.add(var.set_conn_latency(config[CONF_CONN_LATENCY]))

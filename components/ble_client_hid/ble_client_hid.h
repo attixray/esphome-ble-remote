@@ -45,8 +45,6 @@ enum class HIDState {
 
   NOTIFICATIONS_REGISTERED,
 
-  CONN_PARAMS_UPDATING,
-
   HID_CONFIGURED,
 };
 
@@ -130,6 +128,14 @@ class BLEClientHID : public Component,
 
   bool is_keepalive_enabled() const { return this->keepalive_enabled_; }
 
+  // Slave latency: how many connection events the remote may skip while it
+  // has nothing to send. It does NOT delay key presses (the peripheral may
+  // always transmit at the next event), it only cuts its idle radio wake-ups.
+  void set_conn_latency(uint16_t latency) {
+    this->conn_latency_ = latency;
+    this->has_conn_latency_override_ = true;
+  }
+
  protected:
   // A buffered input report that arrived before the report map was ready.
   struct EarlyReport {
@@ -155,6 +161,9 @@ class BLEClientHID : public Component,
   void finish_configuration_();
 
   void maybe_send_keepalive_();
+
+  // Fills `out` with the connection parameters we want to run at.
+  bool build_desired_conn_params_(esp_ble_conn_update_params_t &out);
 
   void process_input_report_(uint16_t handle, const uint8_t *value,
                              uint16_t value_len);
@@ -183,6 +192,8 @@ class BLEClientHID : public Component,
   bool warm_start_ = false;
   uint32_t keepalive_interval_ms_ = 0;
   uint32_t last_activity_ms_ = 0;
+  uint16_t conn_latency_ = 0;
+  bool has_conn_latency_override_ = false;
   bool keepalive_enabled_ = true;
 
   text_sensor::TextSensor *last_event_usage_text_sensor = nullptr;

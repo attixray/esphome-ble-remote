@@ -41,6 +41,7 @@ ble_client_hid:
 - **id**(**Required**, ID): The ID to use for code generation, and for regerence by dependant components
 - **ble_client_id**(**Required**, ID): The ID of the `ble_client` component associated with this component can be omitted if only one `ble_client` is registered
 - **keepalive_interval**(*Optional*, [Time](https://esphome.io/guides/configuration-types.html#config-time)): Hold the link open by issuing a small GATT read on the idle connection every interval. Defaults to `0s`, which disables it.
+- **conn_latency**(*Optional*, int): Slave latency to request, `0` to `499`. How many connection events the device may skip while it has nothing to send. It does not delay key presses, it only cuts the device's idle radio wake-ups. Defaults to whatever the device itself asks for.
 #### Keeping the device awake:
 Many remotes power down their radio after a few minutes of inactivity, and the link is only re-established once a key is pressed. Reconnecting takes a moment, and a remote reports the key that is currently held rather than buffering the press that woke it, so a short tap during a wake-up is lost.
 
