@@ -32,8 +32,53 @@ void BLEClientHID::loop() {
       this->configure_hid_client();
       break;
 
+    case HIDState::HID_CONFIGURED:
+      this->maybe_send_keepalive_();
+      break;
+
     default:
       break;
+  }
+}
+
+void BLEClientHID::set_keepalive_enabled(bool enabled) {
+  if (enabled == this->keepalive_enabled_) {
+    return;
+  }
+  this->keepalive_enabled_ = enabled;
+  if (this->keepalive_interval_ms_ == 0) {
+    return;  // nothing configured, nothing to say
+  }
+  if (enabled) {
+    // Start the window now: whatever just enabled this was activity too.
+    this->last_activity_ms_ = millis();
+    ESP_LOGD(TAG, "Keepalive enabled, holding the link every %" PRIu32 " ms",
+             this->keepalive_interval_ms_);
+  } else {
+    ESP_LOGD(TAG, "Keepalive disabled, letting the peripheral sleep");
+    if (this->hid_state != HIDState::HID_CONFIGURED) {
+      // Already disconnected, and from here on that is the intended state.
+      this->status_clear_warning();
+    }
+  }
+}
+
+void BLEClientHID::maybe_send_keepalive_() {
+  if (!this->keepalive_enabled_ || this->keepalive_interval_ms_ == 0 ||
+      this->keepalive_read_handle_ == 0) {
+    return;
+  }
+  uint32_t now = millis();
+  if (now - this->last_activity_ms_ < this->keepalive_interval_ms_) {
+    return;
+  }
+  this->last_activity_ms_ = now;
+  ESP_LOGD(TAG, "Keepalive: reading handle %d", this->keepalive_read_handle_);
+  auto status = esp_ble_gattc_read_char(
+      this->parent()->get_gattc_if(), this->parent()->get_conn_id(),
+      this->keepalive_read_handle_, ESP_GATT_AUTH_REQ_NO_MITM);
+  if (status != ESP_OK) {
+    ESP_LOGW(TAG, "Keepalive read failed with status=%d", status);
   }
 }
 
@@ -42,6 +87,8 @@ void BLEClientHID::dump_config() {
   ESP_LOGCONFIG(TAG, "  MAC address        : %s",
                 this->parent()->address_str());
   ESP_LOGCONFIG(TAG, "  Report map cached  : %s", YESNO(this->cache_valid_));
+  ESP_LOGCONFIG(TAG, "  Keepalive interval : %" PRIu32 " ms", this->keepalive_interval_ms_);
+  ESP_LOGCONFIG(TAG, "  Keepalive enabled  : %s", YESNO(this->keepalive_enabled_));
 }
 
 void BLEClientHID::gap_event_handler(esp_gap_ble_cb_event_t event,
@@ -109,6 +156,19 @@ bool BLEClientHID::collect_notify_handles_(std::vector<uint16_t> &hid_handles,
         (battery_level_char->properties & ESP_GATT_CHAR_PROP_BIT_NOTIFY) != 0) {
       battery_handle = battery_level_char->handle;
     }
+    if (battery_level_char != nullptr &&
+        (battery_level_char->properties & ESP_GATT_CHAR_PROP_BIT_READ) != 0) {
+      this->keepalive_read_handle_ = battery_level_char->handle;
+    }
+  }
+  if (this->keepalive_read_handle_ == 0) {
+    // fall back to the (small, always readable) GAP device name
+    BLEService *gap = this->parent()->get_service(0x1800);
+    BLECharacteristic *name_char =
+        gap != nullptr ? gap->get_characteristic(ESP_GATT_UUID_GAP_DEVICE_NAME) : nullptr;
+    if (name_char != nullptr && (name_char->properties & ESP_GATT_CHAR_PROP_BIT_READ) != 0) {
+      this->keepalive_read_handle_ = name_char->handle;
+    }
   }
   return true;
 }
@@ -166,6 +226,7 @@ void BLEClientHID::maybe_update_conn_params_() {
 
 void BLEClientHID::finish_configuration_() {
   this->hid_state = HIDState::HID_CONFIGURED;
+  this->last_activity_ms_ = millis();
   this->node_state = espbt::ClientState::ESTABLISHED;
   this->status_clear_warning();
   ESP_LOGI(TAG, "[%s] HID client ready (%s start)", this->parent()->address_str(),
@@ -289,9 +350,17 @@ void BLEClientHID::gattc_event_handler(esp_gattc_cb_event_t event,
       break;
     }
     case ESP_GATTC_DISCONNECT_EVT: {
-      ESP_LOGW(TAG, "[%s] Disconnected!",
-               this->parent()->address_str());
-      this->status_set_warning("Disconnected");
+      // A peripheral that is allowed to sleep is expected to drop the link, so
+      // that is normal operation rather than a fault. Only flag a disconnect
+      // while the keepalive is holding the link, where it is unexpected.
+      bool expected = this->keepalive_interval_ms_ != 0 && !this->keepalive_enabled_;
+      if (expected) {
+        ESP_LOGD(TAG, "[%s] Disconnected (keepalive off, peripheral may sleep)",
+                 this->parent()->address_str());
+      } else {
+        ESP_LOGW(TAG, "[%s] Disconnected!", this->parent()->address_str());
+        this->status_set_warning("Disconnected");
+      }
       this->reset_connection_state_();
       break;
     }
@@ -371,6 +440,7 @@ void BLEClientHID::gattc_event_handler(esp_gattc_cb_event_t event,
     }
     case ESP_GATTC_NOTIFY_EVT: {
       if (param->notify.conn_id != this->parent()->get_conn_id()) break;
+      this->last_activity_ms_ = millis();
       uint16_t handle = p_data->notify.handle;
       if (this->battery_handle != 0 && handle == this->battery_handle) {
         if (this->battery_sensor != nullptr && p_data->notify.value_len >= 1) {

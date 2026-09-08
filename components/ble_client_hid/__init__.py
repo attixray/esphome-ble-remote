@@ -20,10 +20,15 @@ BLEClientHID = ble_client_hid_ns.class_(
     ble_client.BLEClientNode,
 )
 
+CONF_KEEPALIVE_INTERVAL = "keepalive_interval"
+
 CONFIG_SCHEMA = (
     cv.Schema(
         {
-            cv.GenerateID(): cv.declare_id(BLEClientHID)
+            cv.GenerateID(): cv.declare_id(BLEClientHID),
+            # Periodic GATT read on the idle link to keep the peripheral from
+            # sleeping. 0 disables it.
+            cv.Optional(CONF_KEEPALIVE_INTERVAL, default="0s"): cv.positive_time_period_milliseconds,
         }
     )
     .extend(cv.COMPONENT_SCHEMA)
@@ -58,3 +63,4 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await ble_client.register_ble_node(var, config)
+    cg.add(var.set_keepalive_interval(config[CONF_KEEPALIVE_INTERVAL].total_milliseconds))

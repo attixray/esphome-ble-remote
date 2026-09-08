@@ -117,6 +117,19 @@ class BLEClientHID : public Component,
 
   void configure_hid_client();
 
+  // 0 disables the keepalive. Otherwise a small GATT read is issued on the
+  // idle link every interval to keep the peripheral from going to sleep.
+  void set_keepalive_interval(uint32_t interval_ms) {
+    this->keepalive_interval_ms_ = interval_ms;
+  }
+
+  // Runtime gate for the keepalive, so it can follow whatever the device is
+  // actually doing (e.g. only hold the link while the amplifier is on).
+  // Has no effect unless keepalive_interval is configured.
+  void set_keepalive_enabled(bool enabled);
+
+  bool is_keepalive_enabled() const { return this->keepalive_enabled_; }
+
  protected:
   // A buffered input report that arrived before the report map was ready.
   struct EarlyReport {
@@ -141,6 +154,8 @@ class BLEClientHID : public Component,
 
   void finish_configuration_();
 
+  void maybe_send_keepalive_();
+
   void process_input_report_(uint16_t handle, const uint8_t *value,
                              uint16_t value_len);
 
@@ -155,6 +170,7 @@ class BLEClientHID : public Component,
   std::map<uint16_t, uint8_t> handle_report_id;
   std::vector<uint16_t> cached_notify_handles_;
   uint16_t battery_handle = 0;
+  uint16_t keepalive_read_handle_ = 0;
   bool cache_valid_ = false;
   bool has_preferred_conn_params_ = false;
   esp_ble_conn_update_params_t preferred_conn_params = {0};
@@ -165,6 +181,9 @@ class BLEClientHID : public Component,
   std::vector<uint16_t> handles_pending_notify_reg_;
   bool notify_registered_ = false;
   bool warm_start_ = false;
+  uint32_t keepalive_interval_ms_ = 0;
+  uint32_t last_activity_ms_ = 0;
+  bool keepalive_enabled_ = true;
 
   text_sensor::TextSensor *last_event_usage_text_sensor = nullptr;
   text_sensor::TextSensor *last_event_code_text_sensor = nullptr;

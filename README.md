@@ -40,6 +40,22 @@ ble_client_hid:
 #### Configuration variables:
 - **id**(**Required**, ID): The ID to use for code generation, and for regerence by dependant components
 - **ble_client_id**(**Required**, ID): The ID of the `ble_client` component associated with this component can be omitted if only one `ble_client` is registered
+- **keepalive_interval**(*Optional*, [Time](https://esphome.io/guides/configuration-types.html#config-time)): Hold the link open by issuing a small GATT read on the idle connection every interval. Defaults to `0s`, which disables it.
+#### Keeping the device awake:
+Many remotes power down their radio after a few minutes of inactivity, and the link is only re-established once a key is pressed. Reconnecting takes a moment, and a remote reports the key that is currently held rather than buffering the press that woke it, so a short tap during a wake-up is lost.
+
+Any GATT traffic resets that inactivity timer, so a periodic read keeps the device awake and every key press instant. Pick an interval comfortably below the device's own timeout:
+```yaml
+ble_client_hid:
+  - id: ble_client_hid_1
+    ble_client_id: ble_client_1
+    keepalive_interval: 4min
+```
+This costs battery on the remote, so it can also be gated at runtime and only enabled while it is actually wanted:
+```yaml
+    on_...:
+      - lambda: 'id(ble_client_hid_1)->set_keepalive_enabled(true);'
+```
 #### Events:
 The component sends an event through the HomeAssistant Native API to HomeAssistant, when an hid event happens.
 The event is named `esphome.hid_events` and contains the usage as a string and the value.
