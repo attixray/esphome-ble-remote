@@ -97,6 +97,21 @@ text_sensor:
 - **last_event_usage**: The human-readable usage name (e.g., `CONSUMER_VOLUME_UP`, `KEYBOARD_A`)
 - **last_event_code**: The raw HID usage code in `{page}_{usage}` format (e.g., `12_233` for Consumer Page usage 233)
 
+#### Event ordering:
+The sensors for one event are published value first, then code, then usage. `publish_state()` runs your `on_value` automations synchronously, so an automation triggered by the usage or the code can read the value sensor directly and see the value belonging to that same event.
+
+If you are upgrading and your automation waits before reading the value, for example:
+```yaml
+text_sensor:
+  - platform: ble_client_hid
+    type: last_event_usage
+    on_value:
+      - delay: 20ms          # remove this
+      - lambda: |-
+          if (id(last_event_value).state == 1) { /* key pressed */ }
+```
+remove the delay. It is no longer needed, and it is now harmful: two reports can arrive in the same loop iteration, and a delayed automation then reads the value of the later one instead of its own.
+
 #### Configuration variables:
 - **type**(**Required**, string): The type of text sensor. Either `last_event_usage` or `last_event_code`.
 - **ble_client_hid_id**(**Required**, ID): The ID of the `ble_client_hid` component associated with this component, can be omitted if only one `ble_client_hid` is registered.

@@ -1,4 +1,5 @@
 #include <map>
+#include <vector>
 #include "esphome/core/component.h"
 #include "esphome/components/ble_client/ble_client.h"
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
@@ -27,7 +28,7 @@ enum class HIDState {
 
   NO_HID_SERVICE,
 
-  // Client is connected
+  // Client is connected, service discovery done, cold path: read chars
   BLE_CONNECTED,
 
   // Start reading relevant client characteristics
@@ -39,6 +40,7 @@ enum class HIDState {
   // Configure BLE client with read chars
   CONFIGURING,
 
+  // Report map is ready, waiting for notify registrations to complete
   NOTIFICATIONS_REGISTERING,
 
   NOTIFICATIONS_REGISTERED,
@@ -116,20 +118,53 @@ class BLEClientHID : public Component,
   void configure_hid_client();
 
  protected:
-  void send_input_report_event(
-      esp_ble_gattc_cb_param_t *p_data);
+  // A buffered input report that arrived before the report map was ready.
+  struct EarlyReport {
+    uint16_t handle;
+    std::vector<uint8_t> value;
+  };
+
+  // Collect the notify-capable handles (HID reports + battery) from the
+  // freshly discovered services. Returns false if the HID service is missing.
+  bool collect_notify_handles_(std::vector<uint16_t> &hid_handles,
+                               uint16_t &battery_handle);
+
+  // Register for notifications on the given handles. The parent BLEClient
+  // writes the CCCD descriptor when ESP_GATTC_REG_FOR_NOTIFY_EVT arrives.
+  void start_notify_registration_(const std::vector<uint16_t> &handles);
+
+  // Called once the notify registrations and the report map are both ready.
+  void on_notifications_ready_();
+
+  // Decide whether a connection parameter update is needed at all.
+  void maybe_update_conn_params_();
+
+  void finish_configuration_();
+
+  void process_input_report_(uint16_t handle, const uint8_t *value,
+                             uint16_t value_len);
+
+  void reset_connection_state_();
 
   uint8_t *parse_characteristic_data(
       ble_client::BLEService *service,
       uint16_t uuid);
 
-  HIDReportMap *hid_report_map;
-
-  std::vector<ble_client::BLECharacteristic *> characteristics;
-  std::vector<uint16_t> handles_registered_for_notify;
-
-  std::map<uint16_t, GATTReadData *> handles_to_read;
+  // ---- Cached across disconnects (handles are stable for the same peer) ----
+  HIDReportMap *hid_report_map = nullptr;
   std::map<uint16_t, uint8_t> handle_report_id;
+  std::vector<uint16_t> cached_notify_handles_;
+  uint16_t battery_handle = 0;
+  bool cache_valid_ = false;
+  bool has_preferred_conn_params_ = false;
+  esp_ble_conn_update_params_t preferred_conn_params = {0};
+
+  // ---- Per-connection state ----
+  std::map<uint16_t, GATTReadData *> handles_to_read;
+  std::vector<EarlyReport> early_reports_;
+  std::vector<uint16_t> handles_pending_notify_reg_;
+  bool notify_registered_ = false;
+  bool warm_start_ = false;
 
   text_sensor::TextSensor *last_event_usage_text_sensor = nullptr;
   text_sensor::TextSensor *last_event_code_text_sensor = nullptr;
@@ -138,19 +173,13 @@ class BLEClientHID : public Component,
 
   HIDState hid_state = HIDState::INIT;
 
-  uint16_t battery_handle;
-  uint16_t vendor_id;
-  uint16_t product_id;
-  uint16_t version;
+  uint16_t vendor_id = 0;
+  uint16_t product_id = 0;
+  uint16_t version = 0;
 
   std::string device_name;
   std::string manufacturer;
   std::string serial_number;
-
-  bool is_connected = false;
-  uint8_t handles_waiting_for_notify_registration = 0;
-
-  esp_ble_conn_update_params_t preferred_conn_params = {0};
 };
 
 }  // namespace ble_client_hid
